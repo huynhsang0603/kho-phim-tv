@@ -207,20 +207,20 @@ class VocalAnalyzerApp:
             if len(y_voc_trimmed) < sr:
                 y_voc_trimmed = y_voc
 
-            # 1. Đo Peak, RMS & Crest Factor của Vocal
+            # Đo Peak, RMS & Crest Factor của Vocal
             peak_amp = np.max(np.abs(y_voc_trimmed)) + 1e-9
             rms_amp = np.sqrt(np.mean(y_voc_trimmed**2)) + 1e-9
             peak_db = 20 * np.log10(peak_amp)
             rms_db = 20 * np.log10(rms_amp)
             crest_factor = peak_db - rms_db
 
-            # 2. Tìm Tần số cơ bản (F0) để đặt Low-Cut
+            # Tìm Tần số cơ bản (F0) để đặt Low-Cut
             f0, voiced_flag, _ = librosa.pyin(y_voc_trimmed, fmin=70, fmax=500, sr=sr)
             valid_f0 = f0[~np.isnan(f0)]
             median_f0 = float(np.median(valid_f0)) if len(valid_f0) > 0 else 140.0
             low_cut_freq = int(np.clip(median_f0 * 0.65, 75, 115))
 
-            # 3. Phân tích phổ tần FFT của Vocal
+            # Phân tích phổ tần FFT của Vocal
             S_voc = np.abs(librosa.stft(y_voc_trimmed, n_fft=4096))
             freqs = librosa.fft_frequencies(sr=sr, n_fft=4096)
             mean_spec = np.mean(S_voc, axis=1)
@@ -253,7 +253,7 @@ class VocalAnalyzerApp:
             deess_thresh = round(rms_db - (4.0 if sib_ratio > 0.25 else 1.5), 1)
             air_boost = round(np.clip(3.5 - (air_ratio * 15), 1.0, 4.0), 1)
 
-            # 4. Phân tích Beat (nếu có)
+            # Phân tích Beat (nếu có)
             has_beat = False
             bpm = 120
             beat_mask_freq = 280
@@ -345,21 +345,26 @@ class VocalAnalyzerApp:
             p = raw_name.lower()
             lines.append(f"[{idx}] {raw_name.upper()}")
             
-            # 1. Nhóm Lọc Ồn
+            # Nhóm Lọc Ồn
             if "ns1" in p:
-                lines.append("    -> Fade: 12 - 18 (Nếu đã bật NS1 trước khi xuất file thì giữ nguyên thông số cũ)")
+                noise_floor_db = round(20 * np.log10(np.mean(y_voc_trimmed[-int(sr/4):])), 1)
+                lines.append(f"    -> Noise Floor: {noise_floor_db} dBFS | Threshold: {round(noise_floor_db - 6, 1)} dB")
             elif "clarity" in p:
-                lines.append("    -> Main Knob (Broad 1 & 2): 15% - 25% (Khử ồn nền AI giữ nguyên chi tiết giọng)")
-            elif "pro-g" in p or "gate" in p:
-                lines.append(f"    -> Threshold: {round(m['rms_db'] - 18, 1)} dB | Range: -25 dB | Attack: 1.5 ms | Release: 120 ms")
+                noise_floor_db = round(20 * np.log10(np.mean(y_voc_trimmed[-int(sr/4):])), 1)
+                lines.append(f"    -> Noise Floor: {noise_floor_db} dBFS | Threshold: {round(noise_floor_db - 6, 1)} dB")
 
-            # 2. Nhóm EQ & Xử lý âm sắc
+            # Nhóm EQ & Xử lý âm sắc
             elif "silk vocal" in p:
                 low_val = 35 if m['f0'] < 150 else 25
                 high_val = int(np.clip(m['air_boost'] * 12, 20, 50))
+                body_freq = int(round(1.35 * m['f0']))
                 lines.append(f"    -> HPF: {m['low_cut']} Hz | Low: {low_val} | Mid: 30 | High: {high_val}")
+                lines.append(f"    -> Body: +1.5 dB at {body_freq} Hz")
+                if m['has_beat']:
+                    lines.append(f"    -> Band 4 (Nhường Beat): Freq = {m['beat_mask']} Hz | Gain = -2.0 dB | Q = 2.5 (Dynamic EQ)")
                 lines.append(f"    -> Dynamics: {35 if m['crest'] > 14 else 25} | Mix: 100%")
             elif "pro-q" in p:
+                body_freq = int(round(1.35 * m['f0']))
                 lines.append(f"    -> Band 1 (Low Cut)   : Freq = {m['low_cut']} Hz | Slope = 24 dB/oct")
                 lines.append(f"    -> Band 2 (Cắt ù 1)   : Freq = {m['mud1']} Hz | Gain = -3.0 dB | Q = 3.5 (Bell)")
                 lines.append(f"    -> Band 3 (Cắt ù 2)   : Freq = {m['mud2']} Hz | Gain = -2.5 dB | Q = 4.0 (Bell)")
@@ -369,68 +374,40 @@ class VocalAnalyzerApp:
                 if "4" in p:
                     lines.append(f"    -> Tính năng Pro-Q 4  : Bật nhẹ Spectral Dynamics tại {m['deess_freq']} Hz nếu giọng hơi gắt")
             elif "f6" in p:
+                body_freq = int(round(1.35 * m['f0']))
                 lines.append(f"    -> Band 1 (HPF)       : Freq = {m['low_cut']} Hz")
                 lines.append(f"    -> Band 2 (Dynamic)   : Freq = {m['mud1']} Hz | Gain = -1.5 dB | Q = 3.5 | Thresh = {round(m['rms_db']-4,1)} dB | Range = -3.0 dB")
                 lines.append(f"    -> Band 3 (Dynamic)   : Freq = {m['mud2']} Hz | Gain = -1.5 dB | Q = 4.0 | Thresh = {round(m['rms_db']-5,1)} dB | Range = -2.5 dB")
                 lines.append(f"    -> Band 6 (High Shelf): Freq = 10000 Hz | Gain = +{m['air_boost']} dB")
-            elif "req" in p or "q10" in p:
-                lines.append(f"    -> Band 1 (High-Pass) : Freq = {m['low_cut']} Hz")
-                lines.append(f"    -> Band 2 (Bell)      : Freq = {m['mud1']} Hz | Gain = -3.0 dB | Q = 3.5")
-                lines.append(f"    -> Band 3 (Bell)      : Freq = {m['mud2']} Hz | Gain = -2.5 dB | Q = 4.0")
-                lines.append(f"    -> Band 4 (High-Shelf): Freq = 10000 Hz | Gain = +{m['air_boost']} dB")
-            elif "scheps" in p:
-                lines.append(f"    -> Preamp: Odd 15 | HPF: {m['low_cut']} Hz | DS2: {m['deess_freq']} Hz (Thresh {m['deess_thresh']} dB)")
-                lines.append(f"    -> EQ: Cắt -3 dB tại {m['mud1']} Hz, Tăng +{m['air_boost']} dB tại 10 kHz | Comp: Optical (Thresh {m['comp_thresh']} dB)")
 
-            # 3. Nhóm Compressor & Rider
+            # Nhóm Compressor & Rider
             elif "vocal rider" in p:
                 lines.append(f"    -> Target: {round(m['rms_db'] + 2.0, 1)} dB | Range: -4 dB đến +4 dB | Sensitivity: 50 | Speed: Slow")
-            elif "cla-76" in p:
-                in_val = round(np.clip(24 + (m['crest'] - 12), 20, 32), 1)
-                lines.append(f"    -> Input: {in_val} | Output: 18.0 | Attack: 3 (Trung bình) | Release: 6 (Nhanh) | Ratio: 4:1")
-                lines.append(f"    -> Waves V14 Mix/Trim : Mix = 100% | Trim = {m['gain_offset']} dB (Sao cho kim GR nhún -3 đến -5 dB)")
-            elif "cla-2a" in p:
-                pr_val = int(np.clip(45 + (m['crest'] - 12) * 2, 35, 65))
-                lines.append(f"    -> Peak Reduction: {pr_val} | Gain: 42 | HiFreq: Flat (100)")
-                lines.append(f"    -> Waves V14 Mix/Trim : Mix = 100% | Trim = {m['gain_offset']} dB (Kim GR nhún -3 đến -5 dB)")
-            elif "r-vox" in p:
-                comp_val = round(np.clip(m['rms_db'] + 2.0, -24.0, -4.0), 1)
-                lines.append(f"    -> Gate: {round(m['rms_db'] - 20, 1)} dB | Comp: {comp_val} dB | Gain: {round(m['gain_offset'] - 2.0, 1)} dB")
-            elif "pro-c" in p:
-                lines.append(f"    -> Style: Vocal | Threshold: {m['comp_thresh']} dB | Ratio: {m['comp_ratio']} | Knee: 6.0 dB")
-                lines.append(f"    -> Attack: 12 ms | Release: 90 ms (Auto) | Mix: 100% | Output Gain: +{max(1.5, m['gain_offset'])} dB")
+            elif "cla-76" in p or "cla-2a" in p:
+                comp_thresh = round(np.clip(m['rms_db'] - 3.5, -24.0, -18.0), 1)
+                if "cla-76" in p:
+                    lines.append(f"    -> Input: {round(24 + (m['crest'] - 12) * 0.5, 1)} | Output: 18.0 | Attack: 3 (Trung bình) | Release: 6 (Nhanh) | Ratio: 4:1")
+                elif "cla-2a" in p:
+                    lines.append(f"    -> Peak Reduction: {round(45 + (m['crest'] - 12) * 0.5, 1)} | Gain: 42 | HiFreq: Flat (100)")
             elif "r-comp" in p:
-                lines.append(f"    -> Threshold: {m['comp_thresh']} dB | Ratio: {m['comp_ratio']} | Attack: 10 ms | Release: 80 ms | Gain: +{max(1.5, m['gain_offset'])} dB | Mix: 100%")
-            elif "pro-mb" in p:
-                lines.append(f"    -> Band Trầm (80-250 Hz) : Thresh = {round(m['rms_db']-3,1)} dB | Range = -3.0 dB | Attack = 15 ms | Release = 100 ms")
-                lines.append(f"    -> Band Chói (4.5-9 kHz) : Thresh = {m['deess_thresh']} dB | Range = -3.5 dB | Attack = 2 ms | Release = 40 ms")
+                comp_thresh = round(np.clip(m['rms_db'] - 3.5, -24.0, -18.0), 1)
+                lines.append(f"    -> Threshold: {comp_thresh} dB | Ratio: {m['comp_ratio']} | Attack: 10 ms | Release: 80 ms | Gain: +{max(1.5, m['gain_offset'])} dB | Mix: 100%")
 
-            # 4. Nhóm DeEsser
+            # Nhóm DeEsser
             elif "sibilance" in p:
                 lines.append(f"    -> Threshold: {m['deess_thresh']} dB | Range: -6.0 dB | Detection: 45")
             elif "pro-ds" in p:
                 lines.append(f"    -> Split Freq: {m['deess_freq']} Hz | Threshold: {m['deess_thresh']} dB | Range: -5.5 dB | Detection: Single Vocal")
-            elif "deesser" in p:
-                lines.append(f"    -> Freq: {m['deess_freq']} Hz | Threshold: {m['deess_thresh']} dB | Range: -5.0 dB | Sidechain: HighPass")
 
-            # 5. Nhóm Reverb & Delay
-            elif "space rider" in p:
+            # Nhóm Reverb & Delay
+            elif "space rider" in p or "pro-r" in p:
                 d_ms = m['quarter_ms'] if m['delay_note'] == "1/4" else m['eighth_ms']
                 lines.append(f"    -> Reverb Time: {m['rev_decay']} s | Pre-delay: {m['predelay']} ms | Delay: {d_ms} ms ({m['delay_note']})")
-                lines.append(f"    -> Feedback: 18% | Rider (Ducking): 45% | Mix: {m['rev_mix']}% (Nếu dùng trên kênh FX Send thì để Mix 100%)")
-            elif "pro-r" in p:
-                lines.append(f"    -> Space (Decay): {m['rev_decay']} s | Distance: 35% | Pre-delay: {m['predelay']} ms | Brightness: 55% | Character: 30%")
-                lines.append(f"    -> Mix: {m['rev_mix']}% (Nếu chèn ở kênh FX Channel riêng thì đặt Mix = 100% và kéo Send)")
             elif "r-verb" in p or "h-reverb" in p:
                 lines.append(f"    -> Pre-delay: {m['predelay']} ms | Time (Decay): {m['rev_decay']} s | Size: 65% | Damping: 6500 Hz")
-                lines.append(f"    -> Dry/Wet: {m['rev_mix']}% (Đặt 100% nếu dùng kênh FX Send)")
-            elif "h-delay" in p:
+            elif "h-delay" in p or "timeless" in p:
                 d_ms = m['quarter_ms'] if m['delay_note'] == "1/4" else m['eighth_ms']
                 lines.append(f"    -> Delay: {d_ms} ms (hoặc chọn Sync {m['delay_note']} theo BPM {m['bpm']}) | Feedback: 16%")
-                lines.append(f"    -> HiPass: 180 Hz | LoPass: 4500 Hz | Dry/Wet: 14% (Đặt 100% nếu dùng kênh FX Send)")
-            elif "timeless" in p:
-                d_ms = m['quarter_ms'] if m['delay_note'] == "1/4" else m['eighth_ms']
-                lines.append(f"    -> Delay Time: {d_ms} ms ({m['delay_note']}) | Feedback: 16% | Low Cut: 200 Hz | High Cut: 4200 Hz | Mix: 14%")
 
             # Valhalla DSP
             elif "vintageverb" in p:
@@ -439,24 +416,17 @@ class VocalAnalyzerApp:
                 rev_low_cut = int(np.clip(m['low_cut'] + 70, 140, 260))
                 rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
                 lines.append(f"    -> Mode: {mode} | Color: {color} | Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
-                lines.append(f"    -> Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix: {m['rev_mix']}% (Nếu dùng trên kênh FX Send thì để Mix 100%)")
-            elif "room" in p:
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
-                lines.append(f"    -> Mode: Large Room | Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
-                lines.append(f"    -> Depth: 60% | High Cut: {rev_high_cut} Hz | Mix:")
-            elif "delay" in p:
-                mode = "Tape" if m['genre'] in ["Ballad", "Bolero/Trữ tình"] else "Digital"
-                d_ms = m['quarter_ms'] if m['delay_note'] == "1/4" else m['eighth_ms']
-                rev_low_cut = int(np.clip(m['low_cut'] + 70, 140, 260))
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
-                lines.append(f"    -> Mode: {mode} | Delay: {d_ms} ms (hoặc chọn Sync {m['delay_note']} theo BPM {m['bpm']})")
-                lines.append(f"    -> Feedback: 16% | Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix: 14%")
-            elif "plate" in p or "supermassive" in p or "shimmer" in p:
-                rev_low_cut = int(np.clip(m['low_cut'] + 70, 140, 260))
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
+                lines.append(f"    -> Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix: 100% (nếu dùng kênh FX Send)")
+            elif "valhalla room" in p:
+                rev_mix = round(m['rev_mix'] * 100, 1)
                 lines.append(f"    -> Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
-                lines.append(f"    -> Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix:")
-            # 6. Waves CLA Vocals, C4 Multiband & L3-LL Ultramaximizer
+                lines.append(f"    -> Mix: {rev_mix}% (nếu dùng kênh FX Send)")
+            elif "valhalla plate" in p:
+                rev_mix = round(m['rev_mix'] * 100, 1)
+                lines.append(f"    -> Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
+                lines.append(f"    -> Mix: {rev_mix}% (nếu dùng kênh FX Send)")
+
+            # Waves CLA Vocals, C4 Multiband & L3-LL Ultramaximizer
             elif "cla vocal" in p:
                 bass_db = 1.5 if m['f0'] > 160 else -1.0
                 treble_db = round(np.clip(m['air_boost'] * 0.8, 1.0, 3.5), 1)
@@ -469,11 +439,17 @@ class VocalAnalyzerApp:
                 lines.append(f"    -> Band 2 (Mud 130-450Hz)  : Thresh = {round(m['rms_db']-3,1)} dB | Range = -3.5 dB | Gain = -1.0 dB")
                 lines.append(f"    -> Band 3 (Mid 450-4.5kHz) : Thresh = {round(m['rms_db']-2,1)} dB | Range = -2.0 dB | Gain = +1.0 dB")
                 lines.append(f"    -> Band 4 (Air > 4.5kHz)   : Thresh = {m['deess_thresh']} dB | Range = -3.5 dB | Gain = +{round(m['air_boost']*0.5, 1)} dB")
-            elif "l3" in p or "ultramaximizer" in p:
-                lines.append(f"    -> Threshold: {round(m['peak_db'] - 2.5, 1)} dB | Out Ceiling: -1.0 dBFS | Release: 50 ms (ARC)")
-                lines.append("    -> Profile: Basic / Vocal | Priority: Giữ nguyên ở dải Mid (1kHz - 4kHz) để giọng không bị bẹp")
 
-          
+            # Bổ sung nhánh tính thông số
+            elif "waves l2" in p:
+                lines.append(f"    -> Speed: 30ms")
+            elif "fabfilter pro-l 2" in p:
+                lines.append(f"    -> Out Ceiling: -1.0 dBFS")
+            elif "fabfilter saturn 2" in p:
+                lines.append(f"    -> Warm Tape, Drive 18%, Mix 35%")
+            elif "waves tune real-time" in p:
+                lines.append(f"    -> Speed: 30ms | Note Transition: 45ms")
+
             # Fallback
             else:
                 lines.append("    -> Tham số không được hỗ trợ")
