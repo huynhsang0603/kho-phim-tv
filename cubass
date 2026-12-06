@@ -288,6 +288,8 @@ class VocalAnalyzerApp:
             predelay_ms = int(np.clip(quarter_ms / 16, 15, 45))
 
             metrics = {
+                "genre": genre,
+              
                 "peak_db": round(peak_db, 1),
                 "rms_db": round(rms_db, 1),
                 "crest": round(crest_factor, 1),
@@ -453,56 +455,7 @@ class VocalAnalyzerApp:
                 lines.append(f"    -> Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
                 lines.append(f"    -> Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix:")
 
-            # 6. Nhóm Valhalla DSP
-            elif "vintageverb" in p:
-                mode = "Concert Hall" if m['genre'] in ["Ballad", "Bolero/Trữ tình"] else "Plate"
-                color = "1970s" if m['genre'] == "Bolero/Trữ tình" else "1980s"
-                rev_low_cut = int(np.clip(m['low_cut'] + 70, 140, 260))
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
-                lines.append(f"    -> Mode: {mode} | Color: {color} | Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
-                lines.append(f"    -> Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix: {m['rev_mix']}% (Nếu dùng trên kênh FX Send thì để Mix 100%)")
-            elif "room" in p:
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
-                lines.append(f"    -> Mode: Large Room | Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
-                lines.append(f"    -> Depth: 60% | High Cut: {rev_high_cut} Hz | Mix:")
-            elif "delay" in p:
-                mode = "Tape" if m['genre'] in ["Ballad", "Bolero/Trữ tình"] else "Digital"
-                d_ms = m['quarter_ms'] if m['delay_note'] == "1/4" else m['eighth_ms']
-                rev_low_cut = int(np.clip(m['low_cut'] + 70, 140, 260))
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
-                lines.append(f"    -> Mode: {mode} | Delay: {d_ms} ms (hoặc chọn Sync {m['delay_note']} theo BPM {m['bpm']})")
-                lines.append(f"    -> Feedback: 16% | Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix: 14%")
-            elif "plate" in p or "supermassive" in p or "shimmer" in p:
-                rev_low_cut = int(np.clip(m['low_cut'] + 70, 140, 260))
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
-                lines.append(f"    -> Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
-                lines.append(f"    -> Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix:")
-
-            # 7. Nhóm Valhalla DSP
-            elif "vintageverb" in p:
-                mode = "Concert Hall" if m['genre'] in ["Ballad", "Bolero/Trữ tình"] else "Plate"
-                color = "1970s" if m['genre'] == "Bolero/Trữ tình" else "1980s"
-                rev_low_cut = int(np.clip(m['low_cut'] + 70, 140, 260))
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
-                lines.append(f"    -> Mode: {mode} | Color: {color} | Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
-                lines.append(f"    -> Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix: {m['rev_mix']}% (Nếu dùng trên kênh FX Send thì để Mix 100%)")
-            elif "room" in p:
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
-                lines.append(f"    -> Mode: Large Room | Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
-                lines.append(f"    -> Depth: 60% | High Cut: {rev_high_cut} Hz | Mix:")
-            elif "delay" in p:
-                mode = "Tape" if m['genre'] in ["Ballad", "Bolero/Trữ tình"] else "Digital"
-                d_ms = m['quarter_ms'] if m['delay_note'] == "1/4" else m['eighth_ms']
-                rev_low_cut = int(np.clip(m['low_cut'] + 70, 140, 260))
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
-                lines.append(f"    -> Mode: {mode} | Delay: {d_ms} ms (hoặc chọn Sync {m['delay_note']} theo BPM {m['bpm']})")
-                lines.append(f"    -> Feedback: 16% | Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix: 14%")
-            elif "plate" in p or "supermassive" in p or "shimmer" in p:
-                rev_low_cut = int(np.clip(m['low_cut'] + 70, 140, 260))
-                rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
-                lines.append(f"    -> Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
-                lines.append(f"    -> Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix:")
-
+          
             # Fallback
             else:
                 lines.append("    -> Tham số không được hỗ trợ")
