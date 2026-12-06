@@ -11,6 +11,8 @@ import scipy.signal as signal
 SUGGESTED_PLUGINS = [
     # Waves V14
     "Waves NS1", "Clarity Vx", "Silk Vocal", "Vocal Rider",
+    "CLA Vocals", "Waves C4", "Waves L3-LL Ultramaximizer",
+
     "Scheps Omni Channel 2", "CLA-76", "CLA-2A", "R-Vox",
     "R-Comp", "Waves F6", "Waves REQ 6", "Waves Sibilance",
     "Waves DeEsser", "H-Delay", "Space Rider", "R-Verb", "H-Reverb", "Waves L2",
@@ -454,6 +456,22 @@ class VocalAnalyzerApp:
                 rev_high_cut = int(np.clip(m['deess_freq'] - 1200, 4200, 6800))
                 lines.append(f"    -> Decay: {m['rev_decay']} s | PreDelay: {m['predelay']} ms")
                 lines.append(f"    -> Low Cut: {rev_low_cut} Hz | High Cut: {rev_high_cut} Hz | Mix:")
+            # 6. Waves CLA Vocals, C4 Multiband & L3-LL Ultramaximizer
+            elif "cla vocal" in p:
+                bass_db = 1.5 if m['f0'] > 160 else -1.0
+                treble_db = round(np.clip(m['air_boost'] * 0.8, 1.0, 3.5), 1)
+                rev_fader = -12.0 if m['genre'] in ["Ballad", "Bolero/Trữ tình"] else -18.0
+                del_fader = -15.0 if m['genre'] in ["Ballad", "Bolero/Trữ tình"] else -22.0
+                lines.append(f"    -> Bass: {bass_db} dB (Sub/Lower) | Treble: +{treble_db} dB (Roof) | Compress: -4.0 dB (Wall)")
+                lines.append(f"    -> Reverb: {rev_fader} dB (Chamber) | Delay: {del_fader} dB (Eighth) | Pitch: Off")
+            elif "c4" in p:
+                lines.append(f"    -> Band 1 (Low < 130Hz)    : Thresh = {round(m['rms_db']-4,1)} dB | Range = -3.0 dB | Gain = 0.0 dB")
+                lines.append(f"    -> Band 2 (Mud 130-450Hz)  : Thresh = {round(m['rms_db']-3,1)} dB | Range = -3.5 dB | Gain = -1.0 dB")
+                lines.append(f"    -> Band 3 (Mid 450-4.5kHz) : Thresh = {round(m['rms_db']-2,1)} dB | Range = -2.0 dB | Gain = +1.0 dB")
+                lines.append(f"    -> Band 4 (Air > 4.5kHz)   : Thresh = {m['deess_thresh']} dB | Range = -3.5 dB | Gain = +{round(m['air_boost']*0.5, 1)} dB")
+            elif "l3" in p or "ultramaximizer" in p:
+                lines.append(f"    -> Threshold: {round(m['peak_db'] - 2.5, 1)} dB | Out Ceiling: -1.0 dBFS | Release: 50 ms (ARC)")
+                lines.append("    -> Profile: Basic / Vocal | Priority: Giữ nguyên ở dải Mid (1kHz - 4kHz) để giọng không bị bẹp")
 
           
             # Fallback
