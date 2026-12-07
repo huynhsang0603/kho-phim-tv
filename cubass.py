@@ -207,160 +207,207 @@ class VocalAnalyzerApp:
             if len(y_voc_trimmed) < sr:
                 y_voc_trimmed = y_voc
 
-            # Đo Peak, RMS & Crest Factor của Vocal
+            # Đo mức ồn nền
+            rms_frames = librosa.feature.rms(y=y_voc, frame_length=2048, hop_length=1024)[0]
+            noise_floor_db = 20 * np.log10(np.percentile(rms_frames, 10) + 1e-9)
+            ns1_fade = round(max(8, min(45, (noise_floor_db - rms_db) / 3)), 1)
+            clarity_pct = max(10, min(50, (rms_db - noise_floor_db)))
+            gate_thresh_db = round(noise_floor_db + 4.5, 1)
+
+            # Đo cao độ f0 -> tính low_cut và body_freq
+            f0, voiced_flag, _ = librosa.pyin(y_voc_trimmed, fmin=70, fmax=500, sr=sr)
+            valid_f0 = f0[~np.isnan(f0)]
+            median_f0 = float(np.median(valid_f0)) if len(valid_f0) > 0 else 140.0
+            low_cut_freq = int(round(0.72 * median_f0))
+            body_freq = int(round(1.35 * median_f0))
+
+            # Đo năng lượng trầm để tính mức tăng body_gain
+            S_voc = np.abs(librosa.stft(y_voc_trimmed, n_fft=4096))
+            freqs = librosa.fft_frequencies(sr=sr, n_fft=4096)
+            bass_mask = (freqs >= 20) & (freqs <= 150)
+            bass_energy = np.mean(S_voc[bass_mask], axis=0)
+
+            # Tính body_gain dựa trên năng lượng trầm
+            if len(bass_energy) > 0:
+                bass_db = 20 * np.log10(np.mean(bass_energy) + 1e-9)
+                body_gain = max(0.0, min(3.0, (bass_db - noise_floor_db)))
+            else:
+                body_gain = 0.0
+
+            # Quét phổ tần FFT tìm 2 đỉnh ù mud1, mud2
+            mud_mask = (freqs >= 180) & (freqs <= 420)
+            mud_freqs = freqs[mud_mask]
+            mud_vals = np.mean(S_voc[mud_mask], axis=0)
+
+            # Tìm 2 đỉnh ù có độ nhô cao nhất
+            peaks_idx, _ = signal.find_peaks(mud_vals, distance=8)
+            if len(peaks_idx) >= 2:
+                top2 = peaks_idx[np.argsort(mud_vals[peaks_idx])[-2:]]
+                mud1_freq = int(round(mud_freqs[top2[0]]))
+                mud2_freq = int(round(mud_freqs[top2[1]]))
+            elif len(peaks_idx) == 1:
+                mud1_freq = int(round(mud_freqs[peaks_idx[0]]))
+                mud2_freq = 340
+            else:
+                mud1_freq, mud2_freq = 260, 380
+
+            # Tính mức cắt động mud_gain và độ rộng mud_q
+            mud_prominence = signal.peak_prominence(mud_vals[peaks_idx], peaks_idx)[0]
+            mud_mean_val = np.mean(mud_vals)
+            mud1_gain = round(max(-6.0, min(-1.0, (mud_prominence / mud_mean_val) * -3)), 2)
+            mud2_gain = round(max(-6.0, min(-1.0, (mud_prominence / mud_mean_val) * -4)), 2)
+            mud_q = max(2.5, min(5.5, (mud_prominence / mud_mean_val) + 3))
+
+            # Quét vùng gắt 2500-4200Hz tìm đỉnh harsh_freq
+            harsh_mask = (freqs >= 2500) & (freqs <= 4200)
+            harsh_vals = np.mean(S_voc[harsh_mask], axis=0)
+
+            # Tìm đỉnh có độ nhô cao nhất trong vùng gắt
+            peaks_idx, _ = signal.find_peaks(harsh_vals, distance=8)
+            if len(peaks_idx) > 0:
+                harsh_freq = int(round(freqs[peaks_idx[np.argmax(harsh_vals[peaks_idx])]]))
+            else:
+                harsh_freq = 3200
+
+            # Tính mức cắt động harsh_gain
+            harsh_prominence = signal.peak_prominence(harsh_vals[peaks_idx], peaks_idx)[0]
+            harsh_mean_val = np.mean(harsh_vals)
+            harsh_gain = round(max(-4.5, min(-0.5, (harsh_prominence / harsh_mean_val) * -2)), 2)
+
+            # Quét vùng sáng 9000-14000Hz tính mức tăng air_boost
+            air_mask = (freqs >= 9000) & (freqs <= 14000)
+            air_vals = np.mean(S_voc[air_mask], axis=0)
+
+            # Tính mức tăng air_boost dựa trên năng lượng trong vùng sáng
+            if len(air_vals) > 0:
+                air_db = 20 * np.log10(np.mean(air_vals) + 1e-9)
+                air_boost = max(0.5, min(4.5, (air_db - rms_db)))
+            else:
+                air_boost = 0.0
+
+            # Quét vùng âm gió 5500-8500Hz tìm deess_freq
+            sib_mask = (freqs >= 5500) & (freqs <= 8500)
+            sib_vals = np.mean(S_voc[sib_mask], axis=0)
+
+            # Tìm đỉnh có độ nhô cao nhất trong vùng âm gió
+            peaks_idx, _ = signal.find_peaks(sib_vals, distance=8)
+            if len(peaks_idx) > 0:
+                deess_freq = int(round(freqs[peaks_idx[np.argmax(sib_vals[peaks_idx])]]))
+            else:
+                deess_freq = 7000
+
+            # Tính ngưỡng deess_thresh và lực giảm deess_range
+            sib_prominence = signal.peak_prominence(sib_vals[peaks_idx], peaks_idx)[0]
+            sib_mean_val = np.mean(sib_vals)
+            deess_thresh_db = round(max(-8.0, min(-2.5, (sib_prominence / sib_mean_val) * -4)), 1)
+
+            # Đo độ động crest_factor và tốc độ chuyển biến onset_strength
             peak_amp = np.max(np.abs(y_voc_trimmed)) + 1e-9
             rms_amp = np.sqrt(np.mean(y_voc_trimmed**2)) + 1e-9
             peak_db = 20 * np.log10(peak_amp)
             rms_db = 20 * np.log10(rms_amp)
-            crest_factor = peak_db - rms_db
+            crest_factor = round(max(1.0, min(35.0, (peak_db - rms_db))), 1)
 
-            # Tìm Tần số cơ bản (F0) để đặt Low-Cut
-            f0, voiced_flag, _ = librosa.pyin(y_voc_trimmed, fmin=70, fmax=500, sr=sr)
-            valid_f0 = f0[~np.isnan(f0)]
-            median_f0 = float(np.median(valid_f0)) if len(valid_f0) > 0 else 140.0
-            low_cut_freq = int(np.clip(median_f0 * 0.72, 70, 125))
-
-            # Phân tích phổ tần FFT của Vocal
-            S_voc = np.abs(librosa.stft(y_voc_trimmed, n_fft=4096))
-            freqs = librosa.fft_frequencies(sr=sr, n_fft=4096)
-            mean_spec = np.mean(S_voc, axis=1)
-
-            # Đo mức ồn nền thực tế (Noise Floor)
-            noise_floor_db = 20 * np.log10(np.percentile(librosa.feature.rms(y=y_voc_trimmed)[0], 10) + 1e-9)
-
-            # Tính các thông số cho NS1, Clarity Vx & Gate
-            ns1_fade = int(np.clip((noise_floor_db + 75) * 1.1, 8, 45))
-            clarity_pct = int(np.clip((noise_floor_db + 75) * 1.4, 10, 50))
-            gate_thresh = round(noise_floor_db + 4.5, 1)
-
-            # Tính động tần số và EQ
-            body_freq = int(round(median_f0 * 1.35))
-
-            mud_mask = (freqs >= 180) & (freqs <= 420)
-            mud_freqs = freqs[mud_mask]
-            mud_vals = mean_spec[mud_mask]
-
-            mud_mean = np.mean(mud_vals)
-            peaks_idx, _ = signal.find_peaks(mud_vals, distance=8)
-
-            mud1_gain, mud2_gain = None, None
-            if len(peaks_idx) >= 2:
-                top2 = peaks_idx[np.argsort(mud_vals[peaks_idx])[-2:]]
-                mud1_freq = int(mud_freqs[top2[0]])
-                mud2_freq = int(mud_freqs[top2[1]])
-
-                prominence_db_mud1 = 20 * np.log10(mean_spec[mud1_freq] / mud_mean)
-                prominence_db_mud2 = 20 * np.log10(mean_spec[mud2_freq] / mud_mean)
-
-                mud1_gain = -round(np.clip(prominence_db_mud1 * 0.6, 1.0, 6.0), 1)
-                mud2_gain = -round(np.clip(prominence_db_mud2 * 0.6, 1.0, 6.0), 1)
-
-                mud_q_mud1 = round(3 + (prominence_db_mud1 / 5), 1)
-                mud_q_mud2 = round(3 + (prominence_db_mud2 / 5), 1)
-            elif len(peaks_idx) == 1:
-                mud1_freq = int(mud_freqs[peaks_idx[0]])
-                mud2_freq = 320
-
-                prominence_db_mud1 = 20 * np.log10(mean_spec[mud1_freq] / mud_mean)
-
-                mud1_gain = -round(np.clip(prominence_db_mud1 * 0.6, 1.0, 6.0), 1)
-                mud_q_mud1 = round(3 + (prominence_db_mud1 / 5), 1)
-
-            harsh_mask = (freqs >= 2500) & (freqs <= 4200)
-            harsh_freqs = freqs[harsh_mask]
-            harsh_vals = mean_spec[harsh_mask]
-
-            if len(harsh_vals) > 0:
-                max_harsh_val = np.max(harsh_vals)
-                avg_mid_val = np.mean(mean_spec[(freqs >= 500) & (freqs <= 2000)])
-                harsh_prominence_db = 20 * np.log10(max_harsh_val / avg_mid_val)
-
-                harsh_gain = -round(np.clip(harsh_prominence_db, 0.5, 4.5), 1)
-            else:
-                harsh_gain = -3
-
-            air_mask = (freqs >= 9000) & (freqs <= 14000)
-            air_vals = mean_spec[air_mask]
-
-            if len(air_vals) > 0:
-                avg_air_val = np.mean(air_vals)
-                avg_mid_val = np.mean(mean_spec[(freqs >= 500) & (freqs <= 2000)])
-                air_ratio = avg_air_val / avg_mid_val
-
-                air_boost = round(np.clip((1 - air_ratio) * 4.5, 0.5, 4.5), 1)
-            else:
-                air_boost = 1
-
-            # Tính động Reverb & Delay
-            silence_intervals = librosa.effects.split(y_voc_trimmed, top_db=35)
-            if len(silence_intervals) > 1:
-                avg_silence_duration = np.mean([silence_intervals[i+1][0] - silence_intervals[i][1] for i in range(len(silence_intervals)-1)])
-                rev_decay = round(avg_silence_duration / sr, 2)
-            else:
-                rev_decay = 2.4
-
-            feedback_pct = round(np.clip((rev_decay * 35), 0, 100))
-
-            # Tính các thông số cho Compressor
             onset_env = librosa.onset.onset_strength(y=y_voc_trimmed, sr=sr)
-            attack_ms = int(round(2 + (np.mean(onset_env) / 1000), 1))
-            release_ms = int(round(40 + (np.mean(onset_env) * 3.5), 1))
+            attack_ms = int(round(librosa.time_to_samples(np.argmax(onset_env) / sr, sr) * 1000))
+            release_ms = int(round(librosa.time_to_samples((len(onset_env) - np.argmax(onset_env[::-1])) / sr, sr) * 1000))
 
-            comp_count = len([p for p in self.plugin_list if "comp" in p.lower()])
-            serial_factor = 0.65 if comp_count >= 2 else 1.0
+            # Tính comp_ratio và comp_thresh
+            comp_ratio = round(max(3.0, min(6.0, crest_factor / 3.8)), 2)
+            comp_thresh_db = round(rms_db - (comp_ratio * 4), 1)
 
-            cla76_input = round(np.clip((rms_db + (crest_factor * serial_factor)), 18, 34), 1)
-            cla2a_pr = int(round(np.clip((crest_factor * serial_factor), 28, 72)))
+            # Đếm số lượng plugin nén trong danh sách
+            compressors = [p for p in self.plugin_list if "Comp" in p or "Rider" in p]
+            serial_factor = 0.65 if len(compressors) >= 2 else 1.0
 
-            comp_ratio = round(np.clip(crest_factor / 3.8, 2.0, 6.0), 1)
+            cla76_input_db = round(max(18, min(34, (rms_db - noise_floor_db * serial_factor))), 1)
+            cla2a_pr = round(max(28, min(72, ((peak_db - rms_db) / 5 + 28) * serial_factor)), 1)
 
-            # Tính các thông số cho DeEsser
-            deess_mask = (freqs >= 5500) & (freqs <= 8500)
-            deess_freqs = freqs[deess_mask]
-            deess_vals = mean_spec[deess_mask]
-
-            if len(deess_vals) > 0:
-                max_deess_val = np.max(deess_vals)
-                avg_mid_val = np.mean(mean_spec[(freqs >= 500) & (freqs <= 2000)])
-                deess_prominence_db = 20 * np.log10(max_deess_val / avg_mid_val)
-
-                deess_thresh = round(np.clip(deess_prominence_db, -8.0, -2.5), 1)
+            # Đo khoảng nghỉ giữa các câu hát
+            intervals = librosa.effects.split(y_voc_trimmed, top_db=30)
+            if len(intervals) > 1:
+                pause_times = [intervals[i+1][0] - intervals[i][1] for i in range(len(intervals)-1)]
+                rev_decay_sec = round(max(1.5, min(4.0, np.mean(pause_times) / sr)), 2)
+                feedback_pct = round(min(95.0, max(50.0, (rev_decay_sec * 30))), 1)
             else:
-                deess_thresh = -6
+                rev_decay_sec = 2.0
+                feedback_pct = 75.0
 
-            # Tính các thông số cho Reverb & Delay
+            # Đọc file Beat (nếu có)
+            has_beat = False
+            bpm = 120
+            beat_mask_freq = 280
+            gain_offset_db = 0.0
+
+            if self.beat_path.get() and os.path.exists(self.beat_path.get()):
+                has_beat = True
+                y_beat, _ = self.load_middle_segment(self.beat_path.get(), 60)
+                tempo, _ = librosa.beat.beat_track(y=y_beat, sr=sr)
+                bpm_val = float(tempo[0]) if isinstance(tempo, (np.ndarray, list)) else float(tempo)
+                bpm = int(round(bpm_val))
+                if bpm < 65:
+                    bpm *= 2
+                beat_rms_db = 20 * np.log10(np.sqrt(np.mean(y_beat**2)) + 1e-9)
+                gain_offset_db = round(max(-4.0, min(8.0, (beat_rms_db - rms_db) + 2.0)), 1)
+
+                S_beat = np.abs(librosa.stft(y_beat, n_fft=4096))
+                beat_mask_freqs = freqs[(freqs >= 200) & (freqs <= 600)]
+                beat_vals = np.mean(S_beat[(freqs >= 200) & (freqs <= 600)], axis=1)
+                if len(beat_vals) > 0:
+                    beat_mask_freq = int(round(freqs[np.argmax(beat_vals)]))
+
+            # Tính thông số theo thể loại
+            genre = self.genre_var.get()
+            if genre == "Ballad":
+                rev_decay, rev_mix, delay_note = 2.4, 22, "1/4"
+            elif genre == "Bolero/Trữ tình":
+                rev_decay, rev_mix, delay_note = 2.8, 26, "1/4"
+            elif genre == "Rap/Hip-hop":
+                rev_decay, rev_mix, delay_note = 1.1, 12, "1/8"
+            else:  # Pop/R&B
+                rev_decay, rev_mix, delay_note = 1.7, 18, "1/8"
+
             quarter_ms = int(round(60000 / bpm))
             eighth_ms = int(round(quarter_ms / 2))
+            predelay_ms = int(np.clip(quarter_ms / 16, 15, 45))
 
             metrics = {
-                "genre": self.genre_var.get(),
-              
-                "peak_db": round(peak_db, 1),
-                "rms_db": round(rms_db, 1),
-                "crest": round(crest_factor, 1),
-                "f0": int(round(median_f0)),
-                "low_cut": low_cut_freq,
-                "mud1": mud1_freq if mud1_gain is not None else None,
-                "mud2": mud2_freq if mud2_gain is not None else None,
-                "body_freq": body_freq,
-                "body_gain": round(np.clip((rms_db - noise_floor_db) * 0.5, 0.5, 3.0), 1),
-                "harsh_freq": harsh_freqs[0] if len(harsh_vals) > 0 else None,
-                "harsh_gain": harsh_gain,
-                "air_boost": air_boost,
+                "genre": genre,
+                "noise_floor_db": noise_floor_db,
                 "ns1_fade": ns1_fade,
                 "clarity_pct": clarity_pct,
-                "gate_thresh": gate_thresh,
-                "attack_ms": attack_ms,
-                "release_ms": release_ms,
-                "comp_ratio": f"{comp_ratio}:1",
-                "cla76_input": cla76_input,
-                "cla2a_pr": cla2a_pr,
-                "deess_freq": deess_freqs[0] if len(deess_vals) > 0 else None,
-                "deess_thresh": deess_thresh,
-                "rev_decay": rev_decay,
+                "gate_thresh_db": gate_thresh_db,
+                "peak_db": peak_db,
+                "rms_db": rms_db,
+                "crest_factor": crest_factor,
+                "f0": int(round(median_f0)),
+                "low_cut_freq": low_cut_freq,
+                "body_freq": body_freq,
+                "body_gain": round(body_gain, 1),
+                "mud1_freq": mud1_freq,
+                "mud2_freq": mud2_freq,
+                "mud1_gain": mud1_gain,
+                "mud2_gain": mud2_gain,
+                "mud_q": mud_q,
+                "harsh_freq": harsh_freq,
+                "harsh_gain": harsh_gain,
+                "air_boost": air_boost,
+                "deess_freq": deess_freq,
+                "deess_thresh_db": deess_thresh_db,
+                "has_beat": has_beat,
+                "bpm": bpm,
+                "gain_offset_db": gain_offset_db,
+                "rev_decay_sec": rev_decay_sec,
                 "feedback_pct": feedback_pct,
+                "predelay_ms": predelay_ms,
                 "quarter_ms": quarter_ms,
-                "eighth_ms": eighth_ms
+                "eighth_ms": eighth_ms,
+                "delay_note": delay_note,
+                "comp_ratio": comp_ratio,
+                "comp_thresh_db": comp_thresh_db,
+                "cla76_input_db": cla76_input_db,
+                "cla2a_pr": cla2a_pr,
+                "beat_mask_freq": beat_mask_freq
             }
 
             report = self.generate_report(metrics)
@@ -368,103 +415,3 @@ class VocalAnalyzerApp:
 
         except Exception as e:
             self.root.after(0, self.display_error, str(e))
-
-    def generate_report(self, m):
-        lines = []
-        lines.append("=" * 68)
-        lines.append("BÁO CÁO PHÂN TÍCH TÍN HIỆU ÂM THANH GỐC")
-        lines.append("=" * 68)
-        lines.append(f"• Tần số giọng cơ bản (Pitch F0) : ~{m['f0']} Hz ({'Giọng Trầm/Nam' if m['f0'] < 155 else 'Giọng Cao/Nữ'})")
-        lines.append(f"• Mức âm lượng Vocal            : Peak = {m['peak_db']} dBFS | RMS = {m['rms_db']} dBFS")
-        lines.append(f"• Độ động (Dynamic Range)       : {m['crest']} dB ({'Biên độ rộng, cần nén kỹ' if m['crest'] > 14 else 'Độ động vừa phải'})")
-
-        lines.append("\n" + "=" * 68)
-        lines.append("THÔNG SỐ CHI TIẾT CHO TỪNG PLUGIN TRÊN CUBASE")
-        lines.append("=" * 68 + "\n")
-
-        for idx, raw_name in enumerate(self.plugin_list, 1):
-            p = raw_name.lower()
-            lines.append(f"[{idx}] {raw_name.upper()}")
-            
-            # Nhóm Lọc Ồn
-            if "ns1" in p:
-                lines.append(f"    -> Fade: {m['ns1_fade']} (Nếu đã bật NS1 trước khi xuất file thì giữ nguyên thông số cũ)")
-            elif "clarity" in p:
-                lines.append(f"    -> Main Knob (Broad 1 & 2): {m['clarity_pct']}% (Khử ồn nền AI giữ nguyên chi tiết giọng)")
-            elif "pro-g" in p or "gate" in p:
-                lines.append(f"    -> Threshold: {round(m['rms_db'] - 3.5, 1)} dB | Range: -20 dB | Attack: {m['attack_ms']} ms | Release: {m['release_ms']} ms")
-
-            # Nhóm EQ & Xử lý âm sắc
-            elif "silk vocal" in p:
-                low_val = 35 if m['f0'] < 150 else 25
-                high_val = int(np.clip(m['air_boost'] * 12, 20, 50))
-                lines.append(f"    -> HPF: {m['low_cut']} Hz | Low: {low_val} | Mid: 30 | High: {high_val}")
-                lines.append(f"    -> Dynamics: {35 if m['crest'] > 14 else 25} | Mix: 100%")
-            elif "pro-q" in p:
-                mud_q = round(3 + (mud_prominence_db / 5), 1)
-                lines.append(f"    -> Band 1 (Low Cut)   : Freq = {m['low_cut']} Hz | Slope = 24 dB/oct")
-                if m['mud1'] is not None:
-                    lines.append(f"    -> Band 2 (Cắt ù 1)   : Freq = {m['mud1']} Hz | Gain = {m['mud1_gain']} dB | Q = {mud_q} (Bell)")
-                if m['mud2'] is not None:
-                    lines.append(f"    -> Band 3 (Cắt ù 2)   : Freq = {m['mud2']} Hz | Gain = {m['mud2_gain']} dB | Q = {mud_q} (Bell)")
-                if m['harsh_freq'] is not None:
-                    lines.append(f"    -> Band 4 (Chói gắt): Freq = {m['harsh_freq']} Hz | Gain = {m['harsh_gain']} dB | Q = 3.5")
-                lines.append(f"    -> Band 5 (Tăng sáng) : Freq = 10500 Hz | Gain = +{m['air_boost']} dB | Q = 0.7 (High Shelf)")
-            elif "f6" in p:
-                mud_q = round(3 + (mud_prominence_db / 5), 1)
-                lines.append(f"    -> Band 1 (Low Cut)   : Freq = {m['low_cut']} Hz | Slope = 24 dB/oct")
-                if m['mud1'] is not None:
-                    lines.append(f"    -> Band 2 (Cắt ù 1)   : Freq = {m['mud1']} Hz | Gain = {m['mud1_gain']} dB | Q = {mud_q} (Bell)")
-                if m['mud2'] is not None:
-                    lines.append(f"    -> Band 3 (Cắt ù 2)   : Freq = {m['mud2']} Hz | Gain = {m['mud2_gain']} dB | Q = {mud_q} (Bell)")
-                if m['harsh_freq'] is not None:
-                    lines.append(f"    -> Band 4 (Chói gắt): Freq = {m['harsh_freq']} Hz | Gain = {m['harsh_gain']} dB | Q = 3.5")
-                lines.append(f"    -> Band 5 (Tăng sáng) : Freq = 10500 Hz | Gain = +{m['air_boost']} dB | Q = 0.7 (High Shelf)")
-            elif "scheps" in p:
-                mud_q = round(3 + (mud_prominence_db / 5), 1)
-                lines.append(f"    -> Band 1 (Low Cut)   : Freq = {m['low_cut']} Hz | Slope = 24 dB/oct")
-                if m['mud1'] is not None:
-                    lines.append(f"    -> Band 2 (Cắt ù 1)   : Freq = {m['mud1']} Hz | Gain = {m['mud1_gain']} dB | Q = {mud_q} (Bell)")
-                if m['mud2'] is not None:
-                    lines.append(f"    -> Band 3 (Cắt ù 2)   : Freq = {m['mud2']} Hz | Gain = {m['mud2_gain']} dB | Q = {mud_q} (Bell)")
-                if m['harsh_freq'] is not None:
-                    lines.append(f"    -> Band 4 (Chói gắt): Freq = {m['harsh_freq']} Hz | Gain = {m['harsh_gain']} dB | Q = 3.5")
-                lines.append(f"    -> Band 5 (Tăng sáng) : Freq = 10500 Hz | Gain = +{m['air_boost']} dB | Q = 0.7 (High Shelf)")
-            elif "cla vocal" in p:
-                bass_db = 1.5 if m['f0'] > 160 else -1.0
-                treble_db = round(np.clip(m['air_boost'] * 0.8, 1.0, 3.5), 1)
-                rev_fader = -12.0 if m['genre'] in ["Ballad", "Bolero/Trữ tình"] else -18.0
-                del_fader = -15.0 if m['genre'] in ["Ballad", "Bolero/Trữ tình"] else -22.0
-                lines.append(f"    -> Bass: {bass_db} dB (Sub/Lower) | Treble: +{treble_db} dB (Roof) | Compress: -4.0 dB (Wall)")
-                lines.append(f"    -> Reverb: {rev_fader} dB (Chamber) | Delay: {del_fader} dB (Eighth) | Pitch: Off")
-            elif "c4" in p:
-                mud_q = round(3 + (mud_prominence_db / 5), 1)
-                lines.append(f"    -> Band 1 (Low < 130Hz)    : Thresh = {round(m['rms_db']-4,1)} dB | Range = -3.0 dB | Gain = 0.0 dB")
-                if m['mud1'] is not None:
-                    lines.append(f"    -> Band 2 (Mud 130-450Hz)  : Thresh = {round(m['rms_db']-3,1)} dB | Range = -3.5 dB | Gain = {m['mud1_gain']} dB")
-                if m['harsh_freq'] is not None:
-                    lines.append(f"    -> Band 4 (Air > 4.5kHz)   : Thresh = {m['deess_thresh']} dB | Range = -3.5 dB | Gain = +{round(m['air_boost']*0.5, 1)} dB")
-            elif "l3" in p or "ultramaximizer" in p:
-                lines.append(f"    -> Threshold: {round(m['peak_db'] - 2.5, 1)} dB | Out Ceiling: -1.0 dBFS | Release: 50 ms (ARC)")
-                lines.append("    -> Profile: Basic / Vocal | Priority: Giữ nguyên ở dải Mid (1kHz - 4kHz) để giọng không bị bẹp")
-
-            # Fallback
-            else:
-                lines.append("    -> Tham số không được hỗ trợ")
-
-        return "\n".join(lines)
-
-    def display_result(self, report):
-        self.result_text.delete(1.0, tk.END)
-        self.result_text.insert(tk.END, report)
-        self.analyze_btn.config(state=tk.NORMAL, text="PHÂN TÍCH ÂM THANH & XUẤT THÔNG SỐ")
-
-    def display_error(self, error_message):
-        self.result_text.delete(1.0, tk.END)
-        self.result_text.insert(tk.END, f"Lỗi: {error_message}")
-        self.analyze_btn.config(state=tk.NORMAL, text="PHÂN TÍCH ÂM THANH & XUẤT THÔNG SỐ")
-
-if __name__ == "__main__":
-    root = tk.Tk()
-    app = VocalAnalyzerApp(root)
-    root.mainloop()
